@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PREFIX="jobmux"
+
+usage() {
+  cat <<'EOF'
+jobmux - tmux-based background job manager
+
+usage: jobmux <command> [args...]
+
+commands:
+  spawn <name> <command...>     Run command in background
+  list                          List jobs in current directory
+  tail [-f] [-n N] <name>       Show output (default: last 10 lines)
+  kill <name>                   Stop a job
+  attach <name>                 Attach to job's tmux session
+  clean                         Kill all jobmux sessions
+  help [command]                Show help
+
+EOF
+}
+
+usage_spawn()  { echo "usage: jobmux spawn <name> <command...>"; }
+usage_list()   { echo "usage: jobmux list"; }
+usage_tail()   { echo "usage: jobmux tail [-f] [-n count] <name>"; }
+usage_kill()   { echo "usage: jobmux kill <name>"; }
+usage_attach() { echo "usage: jobmux attach <name>"; }
+usage_clean()  { echo "usage: jobmux clean"; }
+
+cmd_help() {
+  if [[ $# -eq 0 ]]; then
+    usage
+  else
+    local fn="usage_$1"
+    if declare -f "$fn" >/dev/null 2>&1; then
+      "$fn"
+    else
+      echo "unknown command: $1" >&2; exit 1
+    fi
+  fi
+}
+
+cwd_hash() {
+  printf '%s' "$PWD" | md5sum | cut -c1-8
+}
+
+session_name() {
+  echo "${PREFIX}_$(cwd_hash)_${1}"
+}
+
+# spawn <name> <command...>
+cmd_spawn() {
+  [[ $# -ge 2 ]] || { usage_spawn >&2; exit 1; }
+  local name=$1; shift
+  local session
+  session=$(session_name "$name")
+
+  if tmux has-session -t "$session" 2>/dev/null; then
+    echo "error: '$name' already exists" >&2; exit 1
+  fi
+
+  tmux new-session -d -s "$session" -x 200 -y 50 "$@"
+  tmux set-option -t "$session" remain-on-exit on
+  echo "$name"
+}
+
+# list
+cmd_list() {
+  local prefix="${PREFIX}_$(cwd_hash)_"
+  local found=0
+
+  while IFS=: read -r sname state; do
+    [[ "$sname" == ${prefix}* ]] || continue
+    found=1
+    local name="${sname#"$prefix"}"
+
+    local pane_dead status_text command
+    pane_dead=$(tmux list-panes -t "$sname" -F '#{pane_dead}' 2>/dev/null | head -1)
+
+    command=$(tmux display-message -t "$sname" -p '#{pane_start_command}' 2>/dev/null)
+    [[ ${#command} -gt 60 ]] && command="${command:0:57}..."
+
+    if [[ "$pane_dead" == "1" ]]; then
+      local exit_code
+      exit_code=$(tmux list-panes -t "$sname" -F '#{pane_dead_status}' 2>/dev/null | head -1)
+      status_text="exited ${exit_code:-?}"
+    else
+      local start_time now elapsed
+      start_time=$(tmux display-message -t "$sname" -p '#{session_created}' 2>/dev/null)
+      now=$(date +%s)
+      elapsed=$((now - start_time))
+
+      local hours mins secs
+      hours=$((elapsed / 3600))
+      mins=$(( (elapsed % 3600) / 60 ))
+      secs=$((elapsed % 60))
+
+      if [[ $hours -gt 0 ]]; then
+        status_text="running for ${hours}h${mins}m"
+      elif [[ $mins -gt 0 ]]; then
+        status_text="running for ${mins}m${secs}s"
+      else
+        status_text="running for ${secs}s"
+      fi
+    fi
+
+    printf "%-16s %-24s %s\n" "$name" "$status_text" "$command"
+  done < <(tmux list-sessions -F '#{session_name}:#{session_attached}' 2>/dev/null || true)
+
+  [[ $found -eq 1 ]] || echo "(no jobs in this directory)"
+}
+
+# tail [-f] [-n count] <name>
+cmd_tail() {
+  local follow=0 count=10 name=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -f) follow=1; shift ;;
+      -n) count="$2"; shift 2 ;;
+      *) name="$1"; shift ;;
+    esac
+  done
+
+  [[ -n "$name" ]] || { usage_tail >&2; exit 1; }
+
+  local session
+  session=$(session_name "$name")
+
+  if ! tmux has-session -t "$session" 2>/dev/null; then
+    echo "error: '$name' not found" >&2; exit 1
+  fi
+
+  if [[ $follow -eq 1 ]]; then
+    # -f: ポーリングで新しい行を流す
+    local seen=0
+    while true; do
+      local lines
+      lines=$(tmux capture-pane -t "$session" -p -S - 2>/dev/null | grep -v '^[[:space:]]*$')
+      local total
+      total=$(echo "$lines" | wc -l)
+      if [[ $total -gt $seen ]]; then
+        echo "$lines" | tail -n $((total - seen))
+        seen=$total
+      fi
+      sleep 1
+    done
+  else
+    # 全 scrollback を取得し、空行を除去してから末尾 count 行を返す
+    tmux capture-pane -t "$session" -p -S - | grep -v '^[[:space:]]*$' | tail -n "$count"
+  fi
+}
+
+# kill <name>
+cmd_kill() {
+  [[ $# -ge 1 ]] || { usage_kill >&2; exit 1; }
+  local session
+  session=$(session_name "$1")
+
+  if ! tmux has-session -t "$session" 2>/dev/null; then
+    echo "error: '$1' not found" >&2; exit 1
+  fi
+
+  tmux kill-session -t "$session"
+}
+
+# attach <name>
+cmd_attach() {
+  [[ $# -ge 1 ]] || { usage_attach >&2; exit 1; }
+  local session
+  session=$(session_name "$1")
+
+  if ! tmux has-session -t "$session" 2>/dev/null; then
+    echo "error: '$1' not found" >&2; exit 1
+  fi
+
+  tmux attach-session -t "$session"
+}
+
+# clean
+cmd_clean() {
+  local count=0
+  while IFS= read -r sname; do
+    [[ "$sname" == ${PREFIX}_* ]] || continue
+    tmux kill-session -t "$sname" 2>/dev/null && ((count++)) || true
+  done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
+  echo "killed $count session(s)"
+}
+
+# main
+[[ $# -ge 1 ]] || { usage >&2; exit 1; }
+
+cmd=$1; shift
+case "$cmd" in
+  spawn)      cmd_spawn "$@" ;;
+  list)       cmd_list "$@" ;;
+  tail)       cmd_tail "$@" ;;
+  kill)       cmd_kill "$@" ;;
+  attach)     cmd_attach "$@" ;;
+  clean)      cmd_clean "$@" ;;
+  help|--help|-h) cmd_help "$@" ;;
+  *)          echo "unknown command: $cmd" >&2; usage >&2; exit 1 ;;
+esac
