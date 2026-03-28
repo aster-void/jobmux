@@ -15,7 +15,7 @@ commands:
   tail [-f] [-n N] <name>       Show output (default: last 10 lines)
   kill <name>                   Stop a job
   attach <name>                 Attach to job's tmux session
-  clean                         Kill all jobmux sessions
+  clean                         Kill ALL jobmux sessions (all directories!)
   help [command]                Show help
 
 EOF
