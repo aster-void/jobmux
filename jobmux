@@ -15,7 +15,7 @@ commands:
   tail [-f] [-n N] <name>       Show output (default: last 10 lines)
   kill <name>                   Stop a job
   attach <name>                 Attach to job's tmux session
-  clean                         Kill ALL jobmux sessions (all directories!)
+  clean [--all]                 Kill jobmux sessions in CWD (--all: all directories)
   help [command]                Show help
 
 EOF
@@ -26,7 +26,7 @@ usage_list()   { echo "usage: jobmux list"; }
 usage_tail()   { echo "usage: jobmux tail [-f] [-n count] <name>"; }
 usage_kill()   { echo "usage: jobmux kill <name>"; }
 usage_attach() { echo "usage: jobmux attach <name>"; }
-usage_clean()  { echo "usage: jobmux clean"; }
+usage_clean()  { echo "usage: jobmux clean [--all]"; }
 
 cmd_help() {
   if [[ $# -eq 0 ]]; then
@@ -178,11 +178,16 @@ cmd_attach() {
   tmux attach-session -t "$session"
 }
 
-# clean
+# clean [--all]
 cmd_clean() {
+  local prefix="${PREFIX}_$(cwd_hash)_"
+  if [[ "${1:-}" == "--all" ]]; then
+    prefix="${PREFIX}_"
+  fi
+
   local count=0
   while IFS= read -r sname; do
-    [[ "$sname" == ${PREFIX}_* ]] || continue
+    [[ "$sname" == ${prefix}* ]] || continue
     tmux kill-session -t "$sname" 2>/dev/null && ((count++)) || true
   done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
   echo "killed $count session(s)"
