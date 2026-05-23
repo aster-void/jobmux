@@ -24,8 +24,18 @@ jobmux spawn <name> <command...>     Run command in background
 jobmux list                          List jobs in current directory
 jobmux tail [-f] [-n N] <name>       Show output (default: last 10 lines)
 jobmux kill <name>                   Stop a job
+jobmux wait <name>                   Block until job exits, propagate exit code
 jobmux attach <name>                 Attach to job's tmux session
 jobmux clean                         Kill all jobmux sessions
 ```
 
 Jobs are scoped to the working directory — `list` only shows jobs spawned from `$PWD`.
+
+## Notes
+
+Exited jobs remain in `list` (as `exited <code>`) until `kill` / `clean`, so scrollback stays available for `tail`. Use `wait` to block on a job — don't grep `list` output, since the row sticks around after the job exits.
+
+```bash
+jobmux spawn build make all
+jobmux wait build && deploy   # runs only on successful exit
+```

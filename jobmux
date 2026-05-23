@@ -14,6 +14,7 @@ commands:
   list                          List jobs in current directory
   tail [-f] [-n N] <name>       Show output (default: last 10 lines)
   kill <name>                   Stop a job
+  wait <name>                   Block until job exits, propagate exit code
   attach <name>                 Attach to job's tmux session
   clean [--all]                 Kill jobmux sessions in CWD (--all: all directories)
   help [command]                Show help
@@ -25,6 +26,7 @@ usage_spawn()  { echo "usage: jobmux spawn <name> <command...>"; }
 usage_list()   { echo "usage: jobmux list"; }
 usage_tail()   { echo "usage: jobmux tail [-f] [-n count] <name>"; }
 usage_kill()   { echo "usage: jobmux kill <name>"; }
+usage_wait()   { echo "usage: jobmux wait <name>"; }
 usage_attach() { echo "usage: jobmux attach <name>"; }
 usage_clean()  { echo "usage: jobmux clean [--all]"; }
 
@@ -165,6 +167,30 @@ cmd_kill() {
   tmux kill-session -t "$session"
 }
 
+# wait <name>
+cmd_wait() {
+  [[ $# -ge 1 ]] || { usage_wait >&2; exit 1; }
+  local session
+  session=$(session_name "$1")
+
+  if ! tmux has-session -t "$session" 2>/dev/null; then
+    echo "error: '$1' not found" >&2; exit 1
+  fi
+
+  while true; do
+    local pane_dead
+    pane_dead=$(tmux list-panes -t "$session" -F '#{pane_dead}' 2>/dev/null | head -1)
+    # session 消失 (外部 kill 等) は失敗扱い
+    [[ -z "$pane_dead" ]] && { echo "error: '$1' session disappeared" >&2; exit 1; }
+    [[ "$pane_dead" == "1" ]] && break
+    sleep 1
+  done
+
+  local exit_code
+  exit_code=$(tmux list-panes -t "$session" -F '#{pane_dead_status}' 2>/dev/null | head -1)
+  exit "${exit_code:-0}"
+}
+
 # attach <name>
 cmd_attach() {
   [[ $# -ge 1 ]] || { usage_attach >&2; exit 1; }
@@ -202,6 +228,7 @@ case "$cmd" in
   list)       cmd_list "$@" ;;
   tail)       cmd_tail "$@" ;;
   kill)       cmd_kill "$@" ;;
+  wait)       cmd_wait "$@" ;;
   attach)     cmd_attach "$@" ;;
   clean)      cmd_clean "$@" ;;
   help|--help|-h) cmd_help "$@" ;;
